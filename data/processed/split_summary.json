@@ -1,0 +1,36 @@
+{
+  "seed": 42,
+  "ratios": {
+    "train": 0.7,
+    "val": 0.15,
+    "test": 0.15
+  },
+  "skipped_small_boxes": 469,
+  "num_source_images": {
+    "train": 597,
+    "val": 128,
+    "test": 128
+  },
+  "num_cropped_faces": {
+    "train": 2532,
+    "val": 553,
+    "test": 518
+  },
+  "class_counts_per_split": {
+    "train": {
+      "mask_weared_incorrect": 83,
+      "with_mask": 2035,
+      "without_mask": 414
+    },
+    "val": {
+      "mask_weared_incorrect": 20,
+      "with_mask": 422,
+      "without_mask": 111
+    },
+    "test": {
+      "mask_weared_incorrect": 15,
+      "with_mask": 420,
+      "without_mask": 83
+    }
+  }
+}

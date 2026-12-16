@@ -1,0 +1,67 @@
+{
+  "arch": "mobilenet_v2",
+  "checkpoint": "checkpoints\\mobilenet_v2_best.pt",
+  "num_test_samples": 518,
+  "accuracy": 0.951737,
+  "macro": {
+    "precision": 0.811836,
+    "recall": 0.848365,
+    "f1": 0.828159
+  },
+  "weighted": {
+    "precision": 0.955651,
+    "recall": 0.951737,
+    "f1": 0.952579
+  },
+  "num_errors": 25,
+  "confusion_matrix": [
+    [
+      9,
+      3,
+      3
+    ],
+    [
+      6,
+      402,
+      12
+    ],
+    [
+      0,
+      1,
+      82
+    ]
+  ],
+  "classification_report": {
+    "mask_weared_incorrect": {
+      "precision": 0.6,
+      "recall": 0.6,
+      "f1-score": 0.6,
+      "support": 15.0
+    },
+    "with_mask": {
+      "precision": 0.9901477832512315,
+      "recall": 0.9571428571428572,
+      "f1-score": 0.9733656174334141,
+      "support": 420.0
+    },
+    "without_mask": {
+      "precision": 0.845360824742268,
+      "recall": 0.9879518072289156,
+      "f1-score": 0.9111111111111111,
+      "support": 83.0
+    },
+    "accuracy": 0.9517374517374517,
+    "macro avg": {
+      "precision": 0.8118362026644999,
+      "recall": 0.8483648881239243,
+      "f1-score": 0.8281589095148417,
+      "support": 518.0
+    },
+    "weighted avg": {
+      "precision": 0.9556506127782346,
+      "recall": 0.9517374517374517,
+      "f1-score": 0.9525787288499153,
+      "support": 518.0
+    }
+  }
+}

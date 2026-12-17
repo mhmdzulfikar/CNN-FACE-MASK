@@ -25,6 +25,7 @@ def get_transforms(image_size: int = config.IMAGE_SIZE) -> tuple[transforms.Comp
             transforms.RandomAffine(degrees=0, translate=(0.10, 0.10), scale=(0.85, 1.15), shear=12),
             transforms.RandomPerspective(distortion_scale=0.2, p=0.35),
             transforms.ColorJitter(brightness=0.25, contrast=0.25, saturation=0.2),
+            transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.3, 1.2))], p=0.25),
             transforms.ToTensor(),
             transforms.Normalize(mean=config.IMAGENET_MEAN, std=config.IMAGENET_STD),
         ]

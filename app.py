@@ -40,7 +40,11 @@ def main() -> None:
     st.title("Deteksi Masker Wajah (CNN & Transfer Learning)")
     st.caption("Klasifikasi 3 kategori penggunaan masker: Memakai Masker, Tanpa Masker, dan Masker Tidak Benar.")
 
-    checkpoints = sorted(config.CHECKPOINTS_DIR.glob("*.pt")) if config.CHECKPOINTS_DIR.exists() else []
+    checkpoints = (
+        sorted(p for p in config.CHECKPOINTS_DIR.glob("*.pt") if p.name != "face_detector_ssdlite.pt")
+        if config.CHECKPOINTS_DIR.exists()
+        else []
+    )
 
     with st.sidebar:
         st.header("Pengaturan Model")
@@ -66,10 +70,17 @@ def main() -> None:
         if source_mode == "Upload Foto Sendiri":
             crop_mode_manual = st.checkbox("Mode crop satu wajah (tanpa deteksi wajah)", value=False)
 
-        st.info("Catatan privasi: gambar hanya diproses di memori lokal dan tidak disimpan ke server.")
+        st.info(
+            "Privasi & Lisensi: gambar diproses lokal di memori (tidak disimpan/dikirim keluar). "
+            "Model dilatih pada dataset berizin Kaggle (andrewmvd/face-mask-detection, CC0)."
+        )
 
     model, classes, arch, image_size, device = get_model(str(selected_ckpt))
-    st.sidebar.success(f"Aktif: `{arch}` pada `{device}`")
+    st.sidebar.success(f"Klasifikasi: `{arch}` pada `{device}`")
+    if (config.CHECKPOINTS_DIR / "face_detector_ssdlite.pt").exists():
+        st.sidebar.success("Detektor wajah: `SSDLite320` (hasil training)")
+    else:
+        st.sidebar.caption("Detektor wajah: OpenCV DNN SSD")
 
     image: Image.Image | None = None
     crop_mode = crop_mode_manual

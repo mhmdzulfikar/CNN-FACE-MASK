@@ -113,7 +113,7 @@ def _apply_nms(
     boxes_with_conf: list[tuple[int, int, int, int, float]],
     conf_threshold: float,
     nms_threshold: float = 0.35,
-    contain_threshold: float = 0.60,
+    contain_threshold: float = 0.80,
 ) -> list[tuple[int, int, int, int]]:
     """
     Non-Maximum Suppression (NMS) + Containment Suppression:
@@ -121,11 +121,12 @@ def _apply_nms(
     """
     if not boxes_with_conf:
         return []
-    rects = [[x, y, w, h] for (x, y, w, h, _) in boxes_with_conf]
-    scores = [conf for (_, _, _, _, conf) in boxes_with_conf]
+    rects = [[max(0, int(x)), max(0, int(y)), max(1, int(w)), max(1, int(h))] for (x, y, w, h, _) in boxes_with_conf]
+    scores = [float(conf) for (_, _, _, _, conf) in boxes_with_conf]
     indices = cv2.dnn.NMSBoxes(rects, scores, conf_threshold, nms_threshold)
     if len(indices) == 0:
-        return []
+        # fallback manual bila OpenCV NMS kosong tapi kandidat ada
+        indices = list(range(len(rects)))
 
     kept_idx = sorted(np.array(indices).reshape(-1).tolist(), key=lambda i: scores[i], reverse=True)
     final_boxes: list[tuple[int, int, int, int]] = []
@@ -133,29 +134,44 @@ def _apply_nms(
     for i in kept_idx:
         x, y, w, h = rects[i]
         area_i = max(1, w * h)
-        is_contained = False
-        for fx, fy, fw, fh in final_boxes:
+        should_drop = False
+        replace_idx = None
+        for j, (fx, fy, fw, fh) in enumerate(final_boxes):
             ix1 = max(x, fx)
             iy1 = max(y, fy)
             ix2 = min(x + w, fx + fw)
             iy2 = min(y + h, fy + fh)
             inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
             area_f = max(1, fw * fh)
-            # Jika >= 60% kotak lebih kecil berada di dalam kotak yang lebih yakin, buang
-            if inter / min(area_i, area_f) >= contain_threshold:
-                is_contained = True
+            smaller_area = min(area_i, area_f)
+            overlap_small = inter / smaller_area
+            iou = inter / max(1, area_i + area_f - inter)
+
+            # Drop hanya bila benar-benar duplikat/terkandung kuat.
+            # Threshold dibuat lebih longgar agar wajah berdekatan tidak saling menghapus.
+            if overlap_small >= contain_threshold and iou < 0.55:
+                # Jika kotak baru lebih besar dan melingkupi kotak lama, ganti kotak lama.
+                if area_i > area_f and (inter / area_f) >= contain_threshold:
+                    replace_idx = j
+                    break
+                should_drop = True
                 break
-        if not is_contained:
+
+        if should_drop:
+            continue
+        if replace_idx is not None:
+            final_boxes[replace_idx] = (x, y, w, h)
+        else:
             final_boxes.append((x, y, w, h))
 
     return final_boxes
 
 
-def detect_faces_dnn(image_rgb: np.ndarray, conf_threshold: float = 0.50) -> list[tuple[int, int, int, int]]:
+def detect_faces_dnn(image_rgb: np.ndarray, conf_threshold: float = 0.35) -> list[tuple[int, int, int, int]]:
     """
     Deteksi multi-skala (konsep grid + NMS seperti detektor objek, tanpa YOLO):
     1. Scan gambar utuh (1x1) untuk wajah besar/sedang.
-    2. Scan grid tumpang-tindih (2x2 dan 3x3) dengan threshold lebih ketat untuk wajah kecil/ramai.
+    2. Scan grid tumpang-tindih (2x2, 3x3, opsional 4x4) untuk wajah kecil/ramai.
     3. Gabungkan kandidat kotak dengan NMS + Containment Suppression.
     4. Jika 0 wajah ditemukan, coba rotasi ±25° untuk kepala yang sangat miring.
     """
@@ -174,15 +190,23 @@ def detect_faces_dnn(image_rgb: np.ndarray, conf_threshold: float = 0.50) -> lis
     full_boxes = _run_dnn_once(net, image_bgr, conf_threshold)
     candidates.extend(full_boxes)
 
-    # Jika gambar bukan selfie close-up tunggal yang sangat besar, jalankan grid 2x2 & 3x3
-    has_huge_closeup = any((bw * bh) / max(1, w * h) > 0.18 for (_, _, bw, bh, _) in full_boxes)
-    if not has_huge_closeup:
-        tile_conf = min(0.55, conf_threshold + 0.05)
-        candidates.extend(_scan_grid_tiles(net, image_bgr, grid_n=2, overlap=0.30, conf_threshold=tile_conf))
-        if min(h, w) >= 250:
-            candidates.extend(_scan_grid_tiles(net, image_bgr, grid_n=3, overlap=0.30, conf_threshold=tile_conf))
+    # Selalu jalankan tiling untuk foto ramai/kecil.
+    # (Sebelumnya tiling dilewati saat ada 1 wajah besar; ini bisa melewatkan wajah kecil lain di frame yang sama.)
+    tile_conf = max(0.30, conf_threshold)
+    candidates.extend(_scan_grid_tiles(net, image_bgr, grid_n=2, overlap=0.35, conf_threshold=tile_conf))
+    if min(h, w) >= 220:
+        candidates.extend(_scan_grid_tiles(net, image_bgr, grid_n=3, overlap=0.35, conf_threshold=tile_conf))
+    if min(h, w) >= 700:
+        candidates.extend(_scan_grid_tiles(net, image_bgr, grid_n=4, overlap=0.25, conf_threshold=max(tile_conf, 0.40)))
 
-    merged = _apply_nms(candidates, conf_threshold=conf_threshold, nms_threshold=0.35)
+    # Pass tambahan: upscale untuk wajah kecil (terutama foto ramai resolusi sedang)
+    if max(h, w) <= 1600:
+        scale = 1.5 if max(h, w) <= 1000 else 1.25
+        up = cv2.resize(image_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        for bx, by, bw, bh, conf in _run_dnn_once(net, up, conf_threshold):
+            candidates.append((int(bx / scale), int(by / scale), int(bw / scale), int(bh / scale), conf))
+
+    merged = _apply_nms(candidates, conf_threshold=conf_threshold, nms_threshold=0.35, contain_threshold=0.80)
     if merged:
         return merged
 
@@ -193,10 +217,17 @@ def detect_faces_dnn(image_rgb: np.ndarray, conf_threshold: float = 0.50) -> lis
         inv_mat = cv2.getRotationMatrix2D(center, -angle, 1.0)
         rotated = cv2.warpAffine(image_bgr, mat, (w, h), borderMode=cv2.BORDER_REPLICATE)
         rot_boxes = _run_dnn_once(net, rotated, conf_threshold)
-        if rot_boxes:
-            unrotated = [_rotate_box_back(b, inv_mat, w, h) for b in rot_boxes]
-            return _apply_nms(unrotated, conf_threshold=conf_threshold, nms_threshold=0.35)
+        for b in rot_boxes:
+            candidates.append(_rotate_box_back(b, inv_mat, w, h))
 
+    merged = _apply_nms(candidates, conf_threshold=conf_threshold, nms_threshold=0.35, contain_threshold=0.80)
+    if merged:
+        return merged
+
+    # Fallback terakhir: turunkan threshold bila benar-benar tidak ada deteksi
+    if not full_boxes:
+        loose = _run_dnn_once(net, image_bgr, 0.20)
+        return _apply_nms(loose, conf_threshold=0.20, nms_threshold=0.35, contain_threshold=0.80)
     return []
 
 
@@ -238,10 +269,10 @@ def _run_ssdlite_once(
     return boxes_out
 
 
-def detect_faces_ssdlite(image_rgb: np.ndarray, conf_threshold: float = 0.55) -> list[tuple[int, int, int, int]]:
+def detect_faces_ssdlite(image_rgb: np.ndarray, conf_threshold: float = 0.45) -> list[tuple[int, int, int, int]]:
     """
     Deteksi kepala/wajah menggunakan SSDLite320 hasil training dataset
-    (multi-scale 1x1 + grid 2x2 + grid 3x3 + NMS).
+    (multi-scale 1x1 + grid 2x2/3x3/4x4 + NMS).
     """
     if not SSDLITE_CKPT.exists():
         return []
@@ -260,23 +291,33 @@ def detect_faces_ssdlite(image_rgb: np.ndarray, conf_threshold: float = 0.55) ->
     w, h = pil_full.size
     candidates = _run_ssdlite_once(model, pil_full, device, conf_threshold)
 
-    tile_conf = min(0.55, conf_threshold + 0.05)
-    if min(w, h) >= 250:
-        for grid_n in (2, 3):
-            overlap = 0.30
-            tile_w = int(np.ceil(w / (grid_n - overlap * (grid_n - 1))))
-            tile_h = int(np.ceil(h / (grid_n - overlap * (grid_n - 1))))
-            step_x = max(1, int(tile_w * (1.0 - overlap)))
-            step_y = max(1, int(tile_h * (1.0 - overlap)))
-            xs = sorted({min(i * step_x, max(0, w - tile_w)) for i in range(grid_n)})
-            ys = sorted({min(j * step_y, max(0, h - tile_h)) for j in range(grid_n)})
-            for y0 in ys:
-                for x0 in xs:
-                    tile_pil = pil_full.crop((x0, y0, min(w, x0 + tile_w), min(h, y0 + tile_h)))
-                    for bx, by, bw, bh, sc in _run_ssdlite_once(model, tile_pil, device, tile_conf):
-                        candidates.append((x0 + bx, y0 + by, bw, bh, sc))
+    tile_conf = max(0.30, conf_threshold - 0.05)
+    for grid_n in (2, 3, 4):
+        if grid_n >= 4 and min(w, h) < 650:
+            continue
+        if grid_n >= 3 and min(w, h) < 220:
+            continue
+        overlap = 0.35 if grid_n <= 3 else 0.25
+        tile_w = int(np.ceil(w / (grid_n - overlap * (grid_n - 1))))
+        tile_h = int(np.ceil(h / (grid_n - overlap * (grid_n - 1))))
+        step_x = max(1, int(tile_w * (1.0 - overlap)))
+        step_y = max(1, int(tile_h * (1.0 - overlap)))
+        xs = sorted({min(i * step_x, max(0, w - tile_w)) for i in range(grid_n)})
+        ys = sorted({min(j * step_y, max(0, h - tile_h)) for j in range(grid_n)})
+        for y0 in ys:
+            for x0 in xs:
+                tile_pil = pil_full.crop((x0, y0, min(w, x0 + tile_w), min(h, y0 + tile_h)))
+                for bx, by, bw, bh, sc in _run_ssdlite_once(model, tile_pil, device, tile_conf):
+                    candidates.append((x0 + bx, y0 + by, bw, bh, sc))
 
-    return _apply_nms(candidates, conf_threshold=conf_threshold, nms_threshold=0.35)
+    # Upscale pass untuk wajah kecil
+    if max(w, h) <= 1600:
+        scale = 1.5 if max(w, h) <= 1000 else 1.25
+        up = pil_full.resize((int(w * scale), int(h * scale)), Image.BICUBIC)
+        for bx, by, bw, bh, sc in _run_ssdlite_once(model, up, device, conf_threshold):
+            candidates.append((int(bx / scale), int(by / scale), int(bw / scale), int(bh / scale), sc))
+
+    return _apply_nms(candidates, conf_threshold=conf_threshold, nms_threshold=0.35, contain_threshold=0.80)
 
 
 def detect_faces(image_rgb: np.ndarray) -> list[tuple[int, int, int, int]]:
@@ -286,17 +327,21 @@ def detect_faces(image_rgb: np.ndarray) -> list[tuple[int, int, int, int]]:
     """
     combined: list[tuple[int, int, int, int, float]] = []
 
+    # DNN SSD (umum) - bagus untuk variasi wajah
     if DNN_PROTOTXT.exists() and DNN_CAFFEMODEL.exists():
-        for (x, y, w, h) in detect_faces_dnn(image_rgb):
-            combined.append((x, y, w, h, 0.85))
+        for (x, y, w, h) in detect_faces_dnn(image_rgb, conf_threshold=0.35):
+            combined.append((x, y, w, h, 0.86))
 
+    # SSDLite (hasil training dataset mask) - bagus untuk domain dataset ini
     if SSDLITE_CKPT.exists():
-        for (x, y, w, h) in detect_faces_ssdlite(image_rgb):
-            combined.append((x, y, w, h, 0.75))
+        for (x, y, w, h) in detect_faces_ssdlite(image_rgb, conf_threshold=0.45):
+            combined.append((x, y, w, h, 0.78))
 
     if combined:
-        return _apply_nms(combined, conf_threshold=0.50, nms_threshold=0.35)
+        # contain_threshold lebih longgar agar wajah yang berdekatan tidak saling terhapus
+        return _apply_nms(combined, conf_threshold=0.30, nms_threshold=0.35, contain_threshold=0.82)
 
+    # Fallback Haar hanya jika model deteksi utama tidak tersedia
     return detect_faces_haar(image_rgb)
 
 
